@@ -44,17 +44,17 @@ for host-route pinning) `ip`.
    │   app ──► SOCKS5 :8080   │                │                          │
    │            │             │                │                          │
    │            ▼             │                │                          │
-   │      client mux          │                │      server mux          │
-   │   (conn table + reorder) │                │   (conn table + reorder) │
-   │      │   │   │           │                │      │   │   │           │
-   │     ssh ssh ssh ...      │                │     sshd children        │
-   │   ┌──┴┐┌─┴┐┌──┴┐         │                │      │   │   │           │
-   │   │eth0││e1││ethN│       │                │   coord-elected primary  │
-   │   └─┬─┘└┬─┘└─┬──┘        │                │      │                   │
-   │     │   │    │           │                │      ▼                   │
-   └─────┼───┼────┼───────────┘                │  upstream TCP socket(s)  │
-         │   │    │                            │  (one per SOCKS conn)    │
-         └───┴────┴── N ssh connections ──────►└──────────────────────────┘
+   │       client mux         │                │      server mux          │
+   │  (conn table + reorder)  │                │   (conn table + reorder) │
+   │      │   │    │          │                │      │   │   │           │
+   │     ssh ssh  ssh ..      │                │     sshd children        │
+   │   ┌──┴┐┌─┴─┐┌─┴─┐        │                │      │   │   │           │
+   │   │if0││if1││ifN│        │                │   coord-elected primary  │
+   │   └─┬─┘└─┬─┘└─┬─┘        │                │      │                   │
+   │     │    │    │          │                │      ▼                   │
+   └─────┼────┼────┼──────────┘                │  upstream TCP socket(s)  │
+         │    │    │                           │  (one per SOCKS conn)    │
+         └────┴────┴── N ssh connections ─────►└──────────────────────────┘
                      (2..8) to port 22 (or :port)
 ```
 
