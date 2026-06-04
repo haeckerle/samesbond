@@ -27,13 +27,27 @@ static volatile sig_atomic_t g_dump_stats = 0;
 
 typedef struct {
     char dst_ip[16];
+    char src_ip[16];
     char ifname[16];
     char gw[16];
+    int table_id;
+    int rule_pref;
     bool added;
 } sb_host_route_t;
 
 static sb_host_route_t g_host_routes[SB_MAX_LINKS];
-static int             g_host_routes_n = 0;
+
+static void cleanup_host_routes(void) {
+  for (int i = 0; i < SB_MAX_LINKS; i++) {
+    if (!g_host_routes[i].added)
+      continue;
+    sb_iface_del_source_policy_host_route(
+        g_host_routes[i].dst_ip, g_host_routes[i].src_ip,
+        g_host_routes[i].ifname, g_host_routes[i].gw, g_host_routes[i].table_id,
+        g_host_routes[i].rule_pref);
+    g_host_routes[i].added = false;
+  }
+}
 
 static void on_signal(int sig) {
     (void)sig;
@@ -265,26 +279,38 @@ int main(int argc, char **argv) {
              "%s --bond-id %s --n-links %d",
              remote_server_path, bond_id, n_links);
 
-    char defroute_iface[16], defroute_gw[16];
-    bool have_defroute = (sb_iface_default_route(defroute_iface, defroute_gw) == 0);
-
     if (pin_routes) {
-        if (!have_defroute) {
-            sb_log("note: no default route detected; skipping --pin-routes "
-                   "(rely on source-policy routing for per-iface SSH egress)");
-        } else {
-            for (int i = 0; i < n_links; i++) {
-                snprintf(g_host_routes[i].dst_ip, 16, "%s", server_public_ip);
-                snprintf(g_host_routes[i].ifname, 16, "%s", ifaces[i]);
-                snprintf(g_host_routes[i].gw,     16, "%s", defroute_gw);
-                if (sb_iface_add_host_route(g_host_routes[i].dst_ip,
-                                            g_host_routes[i].ifname,
-                                            g_host_routes[i].gw) == 0) {
-                    g_host_routes[i].added = true;
-                    g_host_routes_n++;
-                }
-            }
+      int table_base = 10000 + ((int)getpid() % 1000) * SB_MAX_LINKS;
+      int pref_base = 20000 + ((int)getpid() % 1000) * SB_MAX_LINKS;
+      for (int i = 0; i < n_links; i++) {
+        char iface_gw[16] = {0};
+        if (sb_iface_default_route_for_iface(ifaces[i], iface_gw) < 0) {
+          sb_log("note: no default route on %s; skipping pinned host route "
+                 "for this link (rely on source-policy routing if configured)",
+                 ifaces[i]);
+          continue;
         }
+
+        snprintf(g_host_routes[i].dst_ip, 16, "%s", server_public_ip);
+        snprintf(g_host_routes[i].src_ip, 16, "%s", iface_ips[i]);
+        snprintf(g_host_routes[i].ifname, 16, "%s", ifaces[i]);
+        snprintf(g_host_routes[i].gw, 16, "%s", iface_gw);
+        g_host_routes[i].table_id = table_base + i;
+        g_host_routes[i].rule_pref = pref_base + i;
+
+        if (sb_iface_add_source_policy_host_route(
+                g_host_routes[i].dst_ip, g_host_routes[i].src_ip,
+                g_host_routes[i].ifname, g_host_routes[i].gw,
+                g_host_routes[i].table_id, g_host_routes[i].rule_pref) == 0) {
+          g_host_routes[i].added = true;
+        } else {
+          sb_err("failed to install source-policy route for %s (%s). "
+                 "Run with sudo/CAP_NET_ADMIN or use --no-pin-routes",
+                 ifaces[i], iface_ips[i]);
+          cleanup_host_routes();
+          return 1;
+        }
+      }
     }
 
     sb_sshproc_t procs[SB_MAX_LINKS];
@@ -402,11 +428,6 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n_links; i++) sb_sshproc_close(&procs[i]);
 
 cleanup_routes:
-    for (int i = 0; i < g_host_routes_n; i++) {
-        if (g_host_routes[i].added)
-            sb_iface_del_host_route(g_host_routes[i].dst_ip,
-                                    g_host_routes[i].ifname,
-                                    g_host_routes[i].gw);
-    }
-    return 0;
+  cleanup_host_routes();
+  return 0;
 }

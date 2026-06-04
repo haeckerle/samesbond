@@ -1,0 +1,13 @@
+build/coord.o
+build/iface.o
+build/main.o
+build/mux.o
+build/proto.o
+build/reorder.o
+build/server_main.o
+build/socks.o
+build/sshproc.o
+build/streamlink.o
+build/upload.o
+samesbond
+samesbond-server

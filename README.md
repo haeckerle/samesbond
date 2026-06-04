@@ -69,8 +69,11 @@ relay their stdio to/from the primary (secondaries).
 On the client:
 
 ```bash
-# 2-link bond (sudo only needed for --pin-routes; see Requirements)
+# 2-link bond over two independent gateways (sudo needed for route pinning)
 sudo samesbond --ifaces eth0,eth1 --ssh you@server.example.com
+
+# Two separate mobile USB tethering connections on different carriers
+sudo samesbond --ifaces usb0,usb1 --ssh you@server.example.com
 
 # 4-link bond, custom listener, non-default sshd port, no route pinning
 samesbond --no-pin-routes \
@@ -102,12 +105,13 @@ route changes.
 | `--timeout-ms N` | `30` | Reorder timeout per missing seq. |
 | `--no-pin-routes` | not set | Skip adding `<server-ip>/32` host routes via each bonded iface (default: do add them; requires `CAP_NET_ADMIN`/`sudo` for the `ip route add`). |
 
-By default the client adds a `<server-ip>/32` host route via each
-bonded iface (using the host's default gateway) so that each SSH
-connection actually leaves its own NIC. That step needs
-`CAP_NET_ADMIN` (typically via `sudo`). Pass `--no-pin-routes` if you
-have already set up source-policy routing yourself — then `samesbond`
-needs no special privileges on the client either.
+By default the client installs a per-source policy-routing rule and a
+dedicated routing table entry per bonded interface, so each SSH connection
+leaves through its own NIC regardless of whether the interfaces share one
+gateway or use totally independent ones. That requires `CAP_NET_ADMIN`
+(run with `sudo`). Pass `--no-pin-routes` if you have already set up
+source-policy routing yourself — then `samesbond` needs no special
+privileges on the client either.
 
 ## How it works
 
@@ -182,20 +186,61 @@ There is no TUN device, no `iptables` invocation, no
 `net.ipv4.ip_forward` change. The previous design did require root
 for those; the redesign explicitly does not.
 
-### Client side: `sudo` is conditional
+### Client side: `sudo` is required by default
 
-By default the client adds three `ip route add <server-ip>/32 ... dev
-<iface>` host routes (one per bonded interface) so that each SSH child
-actually egresses its own NIC, and removes them on exit. `ip route
-add` requires `CAP_NET_ADMIN`, which is why the default examples use
-`sudo`.
+By default, for each bonded interface samesbond installs a per-source
+policy-routing rule and a dedicated routing table entry so that each SSH
+child is forced out through its own NIC — even when multiple interfaces
+share the same default gateway **or** use completely independent gateways
+(e.g. two separate mobile USB tethering connections):
 
-Pass `--no-pin-routes` to skip that step entirely, in which case
-`samesbond` itself does not need any special privilege and can run as
-your normal user. You are then responsible for arranging per-iface
-egress yourself (typically via source-policy routing /
-`ip rule` + `ip route` in a separate table). The `ip` binary is not
-invoked at all when `--no-pin-routes` is set.
+```
+ip route replace <server-ip> via <iface-gw> dev <iface> table <N>
+ip rule  add from <iface-ip>/32 to <server-ip>/32 lookup <N>
+```
+
+Both commands require `CAP_NET_ADMIN`, which is why the default examples
+use `sudo`. The rules and routes are cleaned up automatically on exit.
+
+#### Alternatives to running samesbond as root
+
+**Option A — keep `sudo` for samesbond only (recommended)**
+
+```bash
+sudo samesbond --ifaces eth0,eth1 --ssh you@server.example.com
+```
+
+This is the safest option: elevated privilege is held only for the
+duration of the samesbond process.
+
+**Option B — grant `CAP_NET_ADMIN` to the `ip` binary**
+
+```bash
+sudo setcap cap_net_admin+ep "$(command -v ip)"
+./samesbond --ifaces eth0,eth1 --ssh you@server.example.com   # no sudo
+```
+
+Warning: this capability is stored permanently on the `ip` binary and
+applies to every user who can execute it until you revoke it:
+
+```bash
+sudo setcap -r "$(command -v ip)"   # revoke
+```
+
+File capabilities are also silently lost if the `ip` package is updated.
+
+**Option C — pre-configure routing yourself and use `--no-pin-routes`**
+
+Set up the rules/routes once as root (e.g. in a NetworkManager script or
+`/etc/network/interfaces` hook), then run samesbond without privileges:
+
+```bash
+samesbond --no-pin-routes --ifaces eth0,eth1 --ssh you@server.example.com
+```
+
+Pass `--no-pin-routes` to skip that step entirely. You are then
+responsible for arranging per-iface egress yourself. The `ip` binary is
+not invoked at all when `--no-pin-routes` is set.
 
 ## Caveats / out of scope
 
